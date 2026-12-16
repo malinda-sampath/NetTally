@@ -1,0 +1,344 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.Windows.Forms;
+
+namespace NetTally
+{
+    internal sealed class MainForm : Form
+    {
+        private enum ViewKind { Live, Today, Month, Days }
+
+        private readonly UsageStore _store;
+        private readonly LiveRates _live;
+        private readonly UsageTracker _tracker;
+        private readonly Settings _settings;
+
+        private readonly RadioButton _liveButton;
+        private readonly RadioButton _todayButton;
+        private readonly RadioButton _monthButton;
+        private readonly RadioButton _daysButton;
+        private readonly ComboBox _monthBox;
+        private readonly Label _summary;
+        private readonly BufferedListView _list;
+        private readonly CheckBox _countLan;
+        private readonly RowSorter _sorter = new RowSorter();
+        private readonly Dictionary<string, ListViewItem> _items = new Dictionary<string, ListViewItem>();
+
+        private readonly float _scale;
+        private ViewKind _view = ViewKind.Today;
+        private bool _allowClose;
+
+        public MainForm(UsageStore store, LiveRates live, UsageTracker tracker, Settings settings, Icon icon)
+        {
+            _store = store;
+            _live = live;
+            _tracker = tracker;
+            _settings = settings;
+
+            Text = Program.AppName + " – data usage";
+            Icon = icon;
+            Font = new Font("Segoe UI", 9f);
+            using (Graphics g = CreateGraphics()) _scale = g.DpiX / 96f;
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(S(620), S(480));
+            MinimumSize = new Size(S(480), S(360));
+
+            _list = new BufferedListView();
+            _list.Dock = DockStyle.Fill;
+            _list.View = View.Details;
+            _list.FullRowSelect = true;
+            _list.HideSelection = false;
+            _list.BorderStyle = BorderStyle.None;
+            _list.Columns.Add("App", S(240));
+            _list.Columns.Add("Download", S(110), HorizontalAlignment.Right);
+            _list.Columns.Add("Upload", S(110), HorizontalAlignment.Right);
+            _list.Columns.Add("Total", S(110), HorizontalAlignment.Right);
+            _list.ListViewItemSorter = _sorter;
+            _list.ColumnClick += OnColumnClick;
+
+            _summary = new Label();
+            _summary.Dock = DockStyle.Top;
+            _summary.Height = S(40);
+            _summary.Padding = new Padding(S(10), S(0), S(10), S(0));
+            _summary.TextAlign = ContentAlignment.MiddleLeft;
+            _summary.Font = new Font("Segoe UI Semibold", 11f);
+
+            FlowLayoutPanel toolbar = new FlowLayoutPanel();
+            toolbar.Dock = DockStyle.Top;
+            toolbar.Height = S(40);
+            toolbar.Padding = new Padding(S(8), S(7), S(8), S(0));
+            toolbar.WrapContents = false;
+
+            _liveButton = AddViewButton(toolbar, "Live", ViewKind.Live);
+            _todayButton = AddViewButton(toolbar, "Today", ViewKind.Today);
+            _monthButton = AddViewButton(toolbar, "Month", ViewKind.Month);
+            _daysButton = AddViewButton(toolbar, "By day", ViewKind.Days);
+
+            _monthBox = new ComboBox();
+            _monthBox.DropDownStyle = ComboBoxStyle.DropDownList;
+            _monthBox.Width = S(140);
+            _monthBox.Margin = new Padding(S(12), S(2), S(0), S(0));
+            _monthBox.SelectedIndexChanged += delegate { ResetRows(); RefreshData(true); };
+            toolbar.Controls.Add(_monthBox);
+
+            Panel footer = new Panel();
+            footer.Dock = DockStyle.Bottom;
+            footer.Height = S(34);
+            footer.Padding = new Padding(S(10), S(6), S(10), S(6));
+
+            _countLan = new CheckBox();
+            _countLan.Text = "Count LAN traffic";
+            _countLan.AutoSize = true;
+            _countLan.Dock = DockStyle.Left;
+            _countLan.Checked = settings.CountLan;
+            _countLan.CheckedChanged += delegate
+            {
+                _tracker.CountLan = _countLan.Checked;
+                _settings.CountLan = _countLan.Checked;
+                try { _settings.Save(); } catch (Exception) { }
+            };
+
+            Label note = new Label();
+            note.Text = "Localhost traffic is never counted.";
+            note.AutoSize = true;
+            note.Dock = DockStyle.Right;
+            note.ForeColor = SystemColors.GrayText;
+            note.Padding = new Padding(S(0), S(3), S(0), S(0));
+
+            footer.Controls.Add(_countLan);
+            footer.Controls.Add(note);
+
+            // Dock order: the first control added is laid out last, so the list fills what is left.
+            Controls.Add(_list);
+            Controls.Add(_summary);
+            Controls.Add(toolbar);
+            Controls.Add(footer);
+
+            _todayButton.Checked = true;
+            LoadMonths();
+            ApplyView();
+        }
+
+        private int S(int pixels)
+        {
+            return (int)Math.Round(pixels * _scale);
+        }
+
+        public void ShowAndActivate()
+        {
+            if (!Visible)
+            {
+                LoadMonths();
+                RefreshData(true);
+                Show();
+            }
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+        }
+
+        public void CloseForExit()
+        {
+            _allowClose = true;
+            Close();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            // The close button hides the window; the app keeps running in the tray.
+            if (!_allowClose && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                Hide();
+                return;
+            }
+            base.OnFormClosing(e);
+        }
+
+        private RadioButton AddViewButton(FlowLayoutPanel toolbar, string text, ViewKind view)
+        {
+            RadioButton button = new RadioButton();
+            button.Text = text;
+            button.Appearance = Appearance.Button;
+            button.TextAlign = ContentAlignment.MiddleCenter;
+            button.Width = S(76);
+            button.Height = S(26);
+            button.Margin = new Padding(S(0), S(0), S(4), S(0));
+            button.FlatStyle = FlatStyle.System;
+            button.CheckedChanged += delegate
+            {
+                if (!button.Checked) return;
+                _view = view;
+                ApplyView();
+            };
+            toolbar.Controls.Add(button);
+            return button;
+        }
+
+        private void LoadMonths()
+        {
+            string selected = _monthBox.SelectedItem != null ? ((MonthItem)_monthBox.SelectedItem).Key : null;
+            _monthBox.BeginUpdate();
+            _monthBox.Items.Clear();
+            foreach (string key in _store.AvailableMonths()) _monthBox.Items.Add(new MonthItem(key));
+            _monthBox.EndUpdate();
+
+            int index = 0;
+            for (int i = 0; i < _monthBox.Items.Count; i++)
+                if (((MonthItem)_monthBox.Items[i]).Key == selected) index = i;
+            if (_monthBox.Items.Count > 0) _monthBox.SelectedIndex = index;
+        }
+
+        private void ApplyView()
+        {
+            _monthBox.Visible = _view == ViewKind.Month || _view == ViewKind.Days;
+            _list.Columns[0].Text = _view == ViewKind.Days ? "Day" : "App";
+            _list.Columns[1].Text = _view == ViewKind.Live ? "Download/s" : "Download";
+            _list.Columns[2].Text = _view == ViewKind.Live ? "Upload/s" : "Upload";
+
+            // Days sort newest first by date; everything else by total, largest first.
+            _sorter.Column = _view == ViewKind.Days ? 0 : 3;
+            _sorter.Descending = true;
+            ResetRows();
+            RefreshData(true);
+        }
+
+        private void ResetRows()
+        {
+            _list.Items.Clear();
+            _items.Clear();
+        }
+
+        public void RefreshData(bool force)
+        {
+            Dictionary<string, Usage> rows;
+            string month = _monthBox.SelectedItem != null
+                ? ((MonthItem)_monthBox.SelectedItem).Key
+                : UsageStore.MonthKey(DateTime.Now);
+
+            switch (_view)
+            {
+                case ViewKind.Live:
+                    rows = _live.Snapshot();
+                    _summary.Text = "Now   ↓ " + Format.Rate(_live.TotalDown) + "    ↑ " + Format.Rate(_live.TotalUp);
+                    UpdateRows(rows, true);
+                    return;
+                case ViewKind.Today:
+                    rows = _store.ByAppForDay(DateTime.Now);
+                    _summary.Text = SummaryText("Today", rows);
+                    break;
+                case ViewKind.Month:
+                    rows = _store.ByAppForMonth(month);
+                    _summary.Text = SummaryText(new MonthItem(month).ToString(), rows);
+                    break;
+                default:
+                    rows = _store.ByDayForMonth(month);
+                    _summary.Text = SummaryText(new MonthItem(month).ToString(), rows);
+                    break;
+            }
+            UpdateRows(rows, false);
+        }
+
+        private static string SummaryText(string title, Dictionary<string, Usage> rows)
+        {
+            Usage sum = new Usage();
+            foreach (Usage u in rows.Values) sum.Add(u);
+            return title + "   ↓ " + Format.Bytes(sum.Down) + "    ↑ " + Format.Bytes(sum.Up)
+                + "    Total " + Format.Bytes(sum.Total);
+        }
+
+        // Updates rows in place so the scroll position and selection survive each refresh.
+        private void UpdateRows(Dictionary<string, Usage> rows, bool rates)
+        {
+            _list.BeginUpdate();
+            foreach (KeyValuePair<string, Usage> row in rows)
+            {
+                ListViewItem item;
+                if (!_items.TryGetValue(row.Key, out item))
+                {
+                    item = new ListViewItem(new[] { row.Key, "", "", "" });
+                    // Tag must be set before Add: ListView sorts on insert when
+                    // ListViewItemSorter is set, so RowSorter.Compare would otherwise run
+                    // against a still-null Tag and throw a NullReferenceException.
+                    item.Tag = row.Value;
+                    _items[row.Key] = item;
+                    _list.Items.Add(item);
+                }
+                item.Tag = row.Value;
+                item.SubItems[1].Text = rates ? Format.Rate(row.Value.Down) : Format.Bytes(row.Value.Down);
+                item.SubItems[2].Text = rates ? Format.Rate(row.Value.Up) : Format.Bytes(row.Value.Up);
+                item.SubItems[3].Text = rates ? Format.Rate(row.Value.Total) : Format.Bytes(row.Value.Total);
+            }
+
+            foreach (string key in new List<string>(_items.Keys))
+            {
+                if (rows.ContainsKey(key)) continue;
+                _list.Items.Remove(_items[key]);
+                _items.Remove(key);
+            }
+
+            _list.Sort();
+            _list.EndUpdate();
+        }
+
+        private void OnColumnClick(object sender, ColumnClickEventArgs e)
+        {
+            if (_sorter.Column == e.Column) _sorter.Descending = !_sorter.Descending;
+            else
+            {
+                _sorter.Column = e.Column;
+                _sorter.Descending = e.Column != 0 || _view == ViewKind.Days;
+            }
+            _list.Sort();
+        }
+
+        private sealed class RowSorter : IComparer
+        {
+            public int Column = 3;
+            public bool Descending = true;
+
+            public int Compare(object x, object y)
+            {
+                ListViewItem a = (ListViewItem)x;
+                ListViewItem b = (ListViewItem)y;
+                Usage ua = (Usage)a.Tag ?? new Usage();
+                Usage ub = (Usage)b.Tag ?? new Usage();
+                int result;
+                switch (Column)
+                {
+                    case 0: result = string.Compare(a.Text, b.Text, StringComparison.OrdinalIgnoreCase); break;
+                    case 1: result = ua.Down.CompareTo(ub.Down); break;
+                    case 2: result = ua.Up.CompareTo(ub.Up); break;
+                    default: result = ua.Total.CompareTo(ub.Total); break;
+                }
+                if (result == 0 && Column != 0) result = -string.Compare(a.Text, b.Text, StringComparison.OrdinalIgnoreCase);
+                return Descending ? -result : result;
+            }
+        }
+
+        private sealed class MonthItem
+        {
+            public readonly string Key;
+
+            public MonthItem(string key) { Key = key; }
+
+            public override string ToString()
+            {
+                DateTime date;
+                return DateTime.TryParseExact(Key, "yyyy-MM", CultureInfo.InvariantCulture, DateTimeStyles.None, out date)
+                    ? date.ToString("MMMM yyyy", CultureInfo.CurrentCulture)
+                    : Key;
+            }
+        }
+
+        private sealed class BufferedListView : ListView
+        {
+            public BufferedListView()
+            {
+                DoubleBuffered = true;
+            }
+        }
+    }
+}
