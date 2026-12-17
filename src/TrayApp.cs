@@ -27,6 +27,7 @@ namespace NetTally
         private readonly System.Windows.Forms.Timer _timer;
         private readonly Stopwatch _sinceLastTick = Stopwatch.StartNew();
         private readonly Control _uiInvoker;
+        private readonly float _scale;
         private readonly EventWaitHandle _showEvent;
         private readonly RegisteredWaitHandle _showWait;
         private readonly EventWaitHandle _stopEvent;
@@ -50,6 +51,7 @@ namespace NetTally
             _uiInvoker = new Control();
             _uiInvoker.CreateControl();
             IntPtr forceHandle = _uiInvoker.Handle;
+            using (Graphics g = _uiInvoker.CreateGraphics()) _scale = g.DpiX / 96f;
 
             _appIcon = AppIcon.Create();
             _icon = new NotifyIcon();
@@ -133,6 +135,8 @@ namespace NetTally
             _startupItem = new ToolStripMenuItem("Start with Windows", null, delegate { ToggleStartup(); });
             menu.Items.Add(_startupItem);
 
+            menu.Items.Add(new ToolStripMenuItem("Set data cap…", null, delegate { ShowCapDialog(); }));
+
             menu.Items.Add(new ToolStripMenuItem("Open data folder", null, delegate
             {
                 Process.Start("explorer.exe", "\"" + _dataDirectory + "\"");
@@ -166,8 +170,58 @@ namespace NetTally
             _ticks++;
             if (_ticks % SaveEverySeconds == 0) SaveQuietly();
 
+            CheckCapAlerts();
             UpdateTooltip();
             if (_form != null && _form.Visible) _form.RefreshData(false);
+        }
+
+        // Shows a tray balloon the first time this month's usage crosses 80% and 100% of the cap.
+        // The crossing is remembered in settings so it fires once, not every tick or every launch.
+        private void CheckCapAlerts()
+        {
+            double capGb = _settings.CapGb;
+            if (capGb <= 0) return;
+
+            string month = UsageStore.MonthKey(DateTime.Now);
+            if (_settings.AlertMonth != month)
+            {
+                _settings.AlertMonth = month;
+                _settings.AlertedLevel = 0;
+                SaveSettingsQuietly();
+            }
+
+            long capBytes = (long)(capGb * 1024.0 * 1024.0 * 1024.0);
+            if (capBytes <= 0) return;
+
+            long used = _store.MonthTotal(month).Total;
+            int level = used >= capBytes ? 2 : (used >= (long)(capBytes * 0.8) ? 1 : 0);
+            if (level <= _settings.AlertedLevel) return;
+
+            _settings.AlertedLevel = level;
+            SaveSettingsQuietly();
+
+            string usedText = Format.Bytes(used) + " of " + Format.Bytes(capBytes) + " this month.";
+            if (level == 2)
+                _icon.ShowBalloonTip(10000, "Data cap reached", "You've used " + usedText, ToolTipIcon.Warning);
+            else
+                _icon.ShowBalloonTip(10000, "Data cap: 80% used", usedText, ToolTipIcon.Info);
+        }
+
+        private void ShowCapDialog()
+        {
+            IWin32Window owner = (_form != null && !_form.IsDisposed && _form.Visible) ? _form : null;
+            double? gb = CapDialog.Show(owner, _settings.CapGb, _scale);
+            if (gb == null) return;
+
+            _settings.SetCap(gb.Value); // SetCap persists and re-arms the alerts
+            CheckCapAlerts();
+            if (_form != null && !_form.IsDisposed) _form.RefreshData(true);
+        }
+
+        private void SaveSettingsQuietly()
+        {
+            try { _settings.Save(); }
+            catch (Exception ex) { Trace.WriteLine("NetTally settings save failed: " + ex.Message); }
         }
 
         private void UpdateTooltip()

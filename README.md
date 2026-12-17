@@ -5,6 +5,7 @@ A small Windows tray app that shows how much network data each app uses: live, t
 - **Live:** download and upload speed per app, refreshed every second.
 - **Today / Month:** total bytes per app.
 - **By day:** daily totals for any month.
+- **Data cap:** set a monthly limit and get a tray alert at 80% and 100% of it.
 - Starts at logon, sits in the tray, about 20–30 MB of RAM and almost no CPU.
 - No dependencies. It builds with the C# compiler that ships with Windows, so you don't need an SDK or an internet connection.
 - Runs loaded inside PowerShell rather than as its own `.exe`, to get past Smart App Control on Windows 11 — see "How it runs" below before you install it.
@@ -64,6 +65,15 @@ NetTally starts a real-time ETW session on the built-in `Microsoft-Windows-Kerne
 
 Data is stored as one tab-separated file per month in `%LOCALAPPDATA%\NetTally\usage-YYYY-MM.tsv`, with the columns `day`, `app`, `downBytes` and `upBytes`. You can open these files in Excel.
 
+## Data cap
+
+Set a monthly limit so a metered connection does not catch you out. Right-click the tray icon → **Set data cap…**, or click the usage strip at the top of the window, and enter a figure in GB (0 = no cap).
+
+- The window shows a **This month: X of Y GB (Z%)** strip with a bar that turns amber past 80% and red once you are over.
+- A tray alert pops up the first time this month's usage crosses **80%** and again at **100%**. Each fires once per month, even across restarts.
+- The cap measures the same traffic the app counts (internet by default; LAN only if **Count LAN traffic** is on).
+- Changing the cap re-arms the alerts, so a new, lower cap is re-checked against this month's usage straight away.
+
 ## What is counted
 
 | Traffic | Counted |
@@ -103,6 +113,7 @@ src/
   StartupTask.cs         Task Scheduler registration
   AppIcon.cs             draws the tray icon at runtime
   Theme.cs               dark colour palette + dark title bar
+  CapDialog.cs           modal for entering the monthly data cap
 run.ps1                  loads NetTally.dll into memory and runs it (see "How it runs" above)
 build.ps1 / install.* / uninstall.*
 ```

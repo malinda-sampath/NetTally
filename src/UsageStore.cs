@@ -103,6 +103,15 @@ namespace NetTally
             return result;
         }
 
+        /// <summary>Total up and down bytes for a month ("yyyy-MM"), summed over every app and day.</summary>
+        public Usage MonthTotal(string monthKey)
+        {
+            Usage sum = new Usage();
+            foreach (Dictionary<string, Usage> day in GetMonth(monthKey).Days.Values)
+                foreach (Usage u in day.Values) sum.Add(u);
+            return sum;
+        }
+
         /// <summary>Months that have data, newest first. Always includes the current month.</summary>
         public List<string> AvailableMonths()
         {
@@ -224,7 +233,11 @@ namespace NetTally
     internal sealed class Settings
     {
         private readonly string _path;
+
         public bool CountLan;
+        public double CapGb;        // monthly data cap in GB; 0 = no cap
+        public string AlertMonth;   // "yyyy-MM" that AlertedLevel applies to
+        public int AlertedLevel;    // highest cap alert already shown this month: 0 none, 1 = 80%, 2 = 100%
 
         public Settings(string directory)
         {
@@ -233,13 +246,42 @@ namespace NetTally
             foreach (string line in File.ReadAllLines(_path))
             {
                 string[] kv = line.Split(new[] { '=' }, 2);
-                if (kv.Length == 2 && kv[0].Trim() == "countLan") CountLan = kv[1].Trim() == "true";
+                if (kv.Length != 2) continue;
+                string key = kv[0].Trim();
+                string value = kv[1].Trim();
+                switch (key)
+                {
+                    case "countLan": CountLan = value == "true"; break;
+                    case "capGb":
+                        double gb;
+                        if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out gb) && gb >= 0) CapGb = gb;
+                        break;
+                    case "alertMonth": AlertMonth = value; break;
+                    case "alertedLevel":
+                        int level;
+                        if (int.TryParse(value, out level)) AlertedLevel = level;
+                        break;
+                }
             }
+        }
+
+        /// <summary>Sets the cap and re-arms the alerts so the new value is re-evaluated.</summary>
+        public void SetCap(double gb)
+        {
+            CapGb = gb < 0 ? 0 : gb;
+            AlertMonth = null;
+            AlertedLevel = 0;
+            Save();
         }
 
         public void Save()
         {
-            File.WriteAllText(_path, "countLan=" + (CountLan ? "true" : "false") + "\n");
+            StringBuilder sb = new StringBuilder();
+            sb.Append("countLan=").Append(CountLan ? "true" : "false").Append('\n');
+            sb.Append("capGb=").Append(CapGb.ToString("0.###", CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append("alertMonth=").Append(AlertMonth ?? "").Append('\n');
+            sb.Append("alertedLevel=").Append(AlertedLevel.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            File.WriteAllText(_path, sb.ToString());
         }
     }
 }

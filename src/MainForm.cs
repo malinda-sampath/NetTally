@@ -22,6 +22,7 @@ namespace NetTally
         private readonly RadioButton _daysButton;
         private readonly ComboBox _monthBox;
         private readonly Label _summary;
+        private readonly Panel _capStrip;
         private readonly BufferedListView _list;
         private readonly CheckBox _countLan;
         private readonly RowSorter _sorter = new RowSorter();
@@ -77,6 +78,15 @@ namespace NetTally
             _summary.Font = new Font("Segoe UI Semibold", 11f);
             _summary.BackColor = Theme.Window;
             _summary.ForeColor = Theme.Text;
+
+            _capStrip = new DoubleBufferedPanel();
+            _capStrip.Dock = DockStyle.Top;
+            _capStrip.Height = S(46);
+            _capStrip.BackColor = Theme.Window;
+            _capStrip.Cursor = Cursors.Hand;
+            _capStrip.Visible = false;
+            _capStrip.Paint += OnPaintCapStrip;
+            _capStrip.Click += delegate { EditCap(); };
 
             FlowLayoutPanel toolbar = new FlowLayoutPanel();
             toolbar.Dock = DockStyle.Top;
@@ -135,7 +145,9 @@ namespace NetTally
             footer.Controls.Add(note);
 
             // Dock order: the first control added is laid out last, so the list fills what is left.
+            // Top controls stack in reverse add-order, giving top-to-bottom: toolbar, summary, cap strip.
             Controls.Add(_list);
+            Controls.Add(_capStrip);
             Controls.Add(_summary);
             Controls.Add(toolbar);
             Controls.Add(footer);
@@ -247,6 +259,10 @@ namespace NetTally
 
         public void RefreshData(bool force)
         {
+            // The cap strip always reflects the current calendar month, regardless of the view.
+            _capStrip.Visible = _settings.CapGb > 0;
+            if (_capStrip.Visible) _capStrip.Invalidate();
+
             Dictionary<string, Usage> rows;
             string month = _monthBox.SelectedItem != null
                 ? ((MonthItem)_monthBox.SelectedItem).Key
@@ -392,6 +408,48 @@ namespace NetTally
             e.DrawDefault = false;
         }
 
+        private static readonly Color CapOver = Color.FromArgb(239, 83, 80); // red when over the limit
+
+        private void OnPaintCapStrip(object sender, PaintEventArgs e)
+        {
+            double capGb = _settings.CapGb;
+            if (capGb <= 0) return;
+
+            long capBytes = (long)(capGb * 1024.0 * 1024.0 * 1024.0);
+            long used = _store.MonthTotal(UsageStore.MonthKey(DateTime.Now)).Total;
+            double frac = capBytes > 0 ? (double)used / capBytes : 0;
+
+            Graphics g = e.Graphics;
+            g.Clear(Theme.Window);
+            Rectangle area = _capStrip.ClientRectangle;
+            int pad = S(10);
+
+            int barH = S(8);
+            Rectangle track = new Rectangle(pad, area.Bottom - S(12) - barH, area.Width - 2 * pad, barH);
+            using (SolidBrush t = new SolidBrush(Theme.Control)) g.FillRectangle(t, track);
+
+            Color fill = frac >= 1.0 ? CapOver : frac >= 0.8 ? Theme.Amber : Theme.Bar;
+            int w = (int)Math.Round(track.Width * Math.Min(1.0, frac));
+            if (w > 0) using (SolidBrush f = new SolidBrush(fill)) g.FillRectangle(f, track.X, track.Y, w, track.Height);
+
+            string label = "This month: " + Format.Bytes(used) + " of " + Format.Bytes(capBytes)
+                + "  (" + (frac * 100).ToString("0", CultureInfo.InvariantCulture) + "%)"
+                + (frac >= 1.0 ? "  — over limit" : "");
+            Rectangle textRect = new Rectangle(pad, area.Top + S(4), area.Width - 2 * pad, area.Height - barH - S(14));
+            TextFormatFlags vFlags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
+            TextRenderer.DrawText(g, label, Font, textRect, frac >= 1.0 ? CapOver : Theme.Text, TextFormatFlags.Left | vFlags);
+            TextRenderer.DrawText(g, "click to change", Font, textRect, Theme.TextDim, TextFormatFlags.Right | vFlags);
+        }
+
+        private void EditCap()
+        {
+            double? gb = CapDialog.Show(this, _settings.CapGb, _scale);
+            if (gb == null) return;
+            _settings.SetCap(gb.Value); // persists and re-arms the tray alerts
+            _capStrip.Visible = _settings.CapGb > 0;
+            if (_capStrip.Visible) _capStrip.Invalidate();
+        }
+
         private void OnDrawComboItem(object sender, DrawItemEventArgs e)
         {
             bool selected = (e.State & DrawItemState.Selected) != 0;
@@ -459,6 +517,15 @@ namespace NetTally
         private sealed class BufferedListView : ListView
         {
             public BufferedListView()
+            {
+                DoubleBuffered = true;
+            }
+        }
+
+        // Double-buffered so the cap strip's once-a-second repaint does not flicker.
+        private sealed class DoubleBufferedPanel : Panel
+        {
+            public DoubleBufferedPanel()
             {
                 DoubleBuffered = true;
             }
