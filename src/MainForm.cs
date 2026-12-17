@@ -30,6 +30,7 @@ namespace NetTally
         private readonly float _scale;
         private ViewKind _view = ViewKind.Today;
         private bool _allowClose;
+        private long _maxRowValue = 1; // largest row total in the current view, for bar scaling
 
         public MainForm(UsageStore store, LiveRates live, UsageTracker tracker, Settings settings, Icon icon)
         {
@@ -41,6 +42,8 @@ namespace NetTally
             Text = Program.AppName + " – data usage";
             Icon = icon;
             Font = new Font("Segoe UI", 9f);
+            BackColor = Theme.Window;
+            ForeColor = Theme.Text;
             using (Graphics g = CreateGraphics()) _scale = g.DpiX / 96f;
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(S(620), S(480));
@@ -52,12 +55,19 @@ namespace NetTally
             _list.FullRowSelect = true;
             _list.HideSelection = false;
             _list.BorderStyle = BorderStyle.None;
+            _list.GridLines = false;
+            _list.BackColor = Theme.RowOdd;
+            _list.ForeColor = Theme.Text;
+            _list.OwnerDraw = true;
             _list.Columns.Add("App", S(240));
             _list.Columns.Add("Download", S(110), HorizontalAlignment.Right);
             _list.Columns.Add("Upload", S(110), HorizontalAlignment.Right);
             _list.Columns.Add("Total", S(110), HorizontalAlignment.Right);
             _list.ListViewItemSorter = _sorter;
             _list.ColumnClick += OnColumnClick;
+            _list.DrawColumnHeader += OnDrawColumnHeader;
+            _list.DrawItem += OnDrawItem;
+            _list.DrawSubItem += OnDrawSubItem;
 
             _summary = new Label();
             _summary.Dock = DockStyle.Top;
@@ -65,12 +75,15 @@ namespace NetTally
             _summary.Padding = new Padding(S(10), S(0), S(10), S(0));
             _summary.TextAlign = ContentAlignment.MiddleLeft;
             _summary.Font = new Font("Segoe UI Semibold", 11f);
+            _summary.BackColor = Theme.Window;
+            _summary.ForeColor = Theme.Text;
 
             FlowLayoutPanel toolbar = new FlowLayoutPanel();
             toolbar.Dock = DockStyle.Top;
             toolbar.Height = S(40);
             toolbar.Padding = new Padding(S(8), S(7), S(8), S(0));
             toolbar.WrapContents = false;
+            toolbar.BackColor = Theme.Header;
 
             _liveButton = AddViewButton(toolbar, "Live", ViewKind.Live);
             _todayButton = AddViewButton(toolbar, "Today", ViewKind.Today);
@@ -79,20 +92,29 @@ namespace NetTally
 
             _monthBox = new ComboBox();
             _monthBox.DropDownStyle = ComboBoxStyle.DropDownList;
+            _monthBox.DrawMode = DrawMode.OwnerDrawFixed;
+            _monthBox.FlatStyle = FlatStyle.Flat;
+            _monthBox.BackColor = Theme.Control;
+            _monthBox.ForeColor = Theme.Text;
             _monthBox.Width = S(140);
             _monthBox.Margin = new Padding(S(12), S(2), S(0), S(0));
             _monthBox.SelectedIndexChanged += delegate { ResetRows(); RefreshData(true); };
+            _monthBox.DrawItem += OnDrawComboItem;
             toolbar.Controls.Add(_monthBox);
 
             Panel footer = new Panel();
             footer.Dock = DockStyle.Bottom;
             footer.Height = S(34);
             footer.Padding = new Padding(S(10), S(6), S(10), S(6));
+            footer.BackColor = Theme.Header;
 
             _countLan = new CheckBox();
             _countLan.Text = "Count LAN traffic";
             _countLan.AutoSize = true;
             _countLan.Dock = DockStyle.Left;
+            _countLan.FlatStyle = FlatStyle.Flat;
+            _countLan.ForeColor = Theme.Text;
+            _countLan.BackColor = Theme.Header;
             _countLan.Checked = settings.CountLan;
             _countLan.CheckedChanged += delegate
             {
@@ -105,7 +127,8 @@ namespace NetTally
             note.Text = "Localhost traffic is never counted.";
             note.AutoSize = true;
             note.Dock = DockStyle.Right;
-            note.ForeColor = SystemColors.GrayText;
+            note.ForeColor = Theme.TextDim;
+            note.BackColor = Theme.Header;
             note.Padding = new Padding(S(0), S(3), S(0), S(0));
 
             footer.Controls.Add(_countLan);
@@ -125,6 +148,12 @@ namespace NetTally
         private int S(int pixels)
         {
             return (int)Math.Round(pixels * _scale);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Theme.ApplyDarkTitleBar(Handle);
         }
 
         public void ShowAndActivate()
@@ -166,7 +195,12 @@ namespace NetTally
             button.Width = S(76);
             button.Height = S(26);
             button.Margin = new Padding(S(0), S(0), S(4), S(0));
-            button.FlatStyle = FlatStyle.System;
+            button.FlatStyle = FlatStyle.Flat;
+            button.FlatAppearance.BorderSize = 0;
+            button.BackColor = Theme.Control;
+            button.ForeColor = Theme.Text;
+            button.FlatAppearance.CheckedBackColor = Theme.ControlChecked;
+            button.FlatAppearance.MouseOverBackColor = Theme.RowSelected;
             button.CheckedChanged += delegate
             {
                 if (!button.Checked) return;
@@ -279,8 +313,97 @@ namespace NetTally
                 _items.Remove(key);
             }
 
+            // Scale the in-row usage bars to the largest total in this view.
+            long max = 1;
+            foreach (Usage u in rows.Values) if (u.Total > max) max = u.Total;
+            _maxRowValue = max;
+
             _list.Sort();
             _list.EndUpdate();
+            _list.Invalidate(); // values changed even when the row set did not (e.g. Live)
+        }
+
+        private void OnDrawColumnHeader(object sender, DrawListViewColumnHeaderEventArgs e)
+        {
+            using (SolidBrush bg = new SolidBrush(Theme.Header)) e.Graphics.FillRectangle(bg, e.Bounds);
+            using (Pen line = new Pen(Theme.Grid))
+                e.Graphics.DrawLine(line, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+
+            bool right = e.Header.TextAlign == HorizontalAlignment.Right;
+            string text = e.Header.Text;
+            if (e.ColumnIndex == _sorter.Column) text += _sorter.Descending ? "  ▼" : "  ▲";
+
+            int pad = S(8);
+            Rectangle r = new Rectangle(e.Bounds.X + pad, e.Bounds.Y, e.Bounds.Width - 2 * pad, e.Bounds.Height);
+            TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix
+                | (right ? TextFormatFlags.Right : TextFormatFlags.Left);
+            TextRenderer.DrawText(e.Graphics, text, _list.Font, r, Theme.TextDim, flags);
+        }
+
+        // The whole row -- background, usage bar and every cell's text -- is drawn here, not split
+        // with OnDrawSubItem. On mouse hover an owner-drawn ListView re-fires DrawItem but not
+        // DrawSubItem, so text drawn in DrawSubItem would get painted over and disappear. Drawing
+        // everything in DrawItem keeps the row complete on every repaint.
+        private void OnDrawItem(object sender, DrawListViewItemEventArgs e)
+        {
+            Rectangle rb = e.Bounds;
+            Color bg = e.Item.Selected ? Theme.RowSelected
+                : ((e.ItemIndex & 1) == 0 ? Theme.RowEven : Theme.RowOdd);
+            using (SolidBrush b = new SolidBrush(bg)) e.Graphics.FillRectangle(b, rb);
+
+            Usage u = e.Item.Tag as Usage;
+            if (u != null && _maxRowValue > 0 && u.Total > 0)
+            {
+                double share = Math.Min(1.0, (double)u.Total / _maxRowValue);
+                int w = (int)Math.Round(rb.Width * share);
+                if (w > 0)
+                    using (SolidBrush bar = new SolidBrush(Theme.BarFill))
+                        e.Graphics.FillRectangle(bar, rb.X, rb.Y, w, rb.Height);
+            }
+
+            if (e.Item.Selected)
+                using (SolidBrush accent = new SolidBrush(Theme.Bar))
+                    e.Graphics.FillRectangle(accent, rb.X, rb.Y, S(3), rb.Height);
+
+            // Cell text. Column rectangles are computed from column widths rather than from
+            // SubItem.Bounds, because the first subitem's bounds span the whole row in Details.
+            int pad = S(8);
+            int x = rb.X;
+            for (int c = 0; c < _list.Columns.Count; c++)
+            {
+                int colWidth = _list.Columns[c].Width;
+                string text = c < e.Item.SubItems.Count ? e.Item.SubItems[c].Text : string.Empty;
+                if (!string.IsNullOrEmpty(text))
+                {
+                    bool right = _list.Columns[c].TextAlign == HorizontalAlignment.Right;
+                    Color color = c == 1 ? Theme.DownText : c == 2 ? Theme.UpText : Theme.Text;
+                    Rectangle r = new Rectangle(x + pad, rb.Y, colWidth - 2 * pad, rb.Height);
+                    TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis
+                        | TextFormatFlags.NoPrefix | (right ? TextFormatFlags.Right : TextFormatFlags.Left);
+                    TextRenderer.DrawText(e.Graphics, text, _list.Font, r, color, flags);
+                }
+                x += colWidth;
+            }
+        }
+
+        private void OnDrawSubItem(object sender, DrawListViewSubItemEventArgs e)
+        {
+            // Required so the ListView does not draw default text itself; OnDrawItem draws the row.
+            e.DrawDefault = false;
+        }
+
+        private void OnDrawComboItem(object sender, DrawItemEventArgs e)
+        {
+            bool selected = (e.State & DrawItemState.Selected) != 0;
+            Color bg = selected ? Theme.RowSelected : Theme.Control;
+            using (SolidBrush b = new SolidBrush(bg)) e.Graphics.FillRectangle(b, e.Bounds);
+            if (e.Index >= 0)
+            {
+                int pad = S(6);
+                Rectangle r = new Rectangle(e.Bounds.X + pad, e.Bounds.Y, e.Bounds.Width - 2 * pad, e.Bounds.Height);
+                TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+                TextRenderer.DrawText(e.Graphics, _monthBox.Items[e.Index].ToString(), _monthBox.Font, r, Theme.Text, flags);
+            }
         }
 
         private void OnColumnClick(object sender, ColumnClickEventArgs e)

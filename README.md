@@ -101,7 +101,8 @@ src/
   TrayApp.cs             tray icon, 1-second loop, saving
   MainForm.cs            the window
   StartupTask.cs         Task Scheduler registration
-  AppIcon.cs             draws the icon at runtime
+  AppIcon.cs             draws the tray icon at runtime
+  Theme.cs               dark colour palette + dark title bar
 run.ps1                  loads NetTally.dll into memory and runs it (see "How it runs" above)
 build.ps1 / install.* / uninstall.*
 ```
