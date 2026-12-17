@@ -2,7 +2,7 @@
 
 A small Windows tray app that shows how much network data each app uses: live, today, per month, and per day.
 
-- **Live:** download and upload speed per app, refreshed every second.
+- **Live:** a scrolling speed meter (last 60 seconds) plus download and upload speed per app, refreshed every second.
 - **Today / Month:** total bytes per app.
 - **By day:** daily totals for any month.
 - **Data cap:** set a monthly limit and get a tray alert at 80% and 100% of it.
@@ -74,6 +74,16 @@ Set a monthly limit so a metered connection does not catch you out. Right-click 
 - The cap measures the same traffic the app counts (internet by default; LAN only if **Count LAN traffic** is on).
 - Changing the cap re-arms the alerts, so a new, lower cap is re-checked against this month's usage straight away.
 
+## VPN
+
+With a VPN connected, your computer sends the same data twice over NetTally's view: once as each app's traffic, and again as the **encrypted tunnel** carrying it to the VPN server. Counting both would double your numbers.
+
+NetTally folds the tunnel's own traffic into a single **VPN tunnel** row and keeps it out of the "apps" total and the data cap, showing it separately so nothing is hidden. The summary reads like `Today ↓ … ↑ … Total …  • VPN tunnel …`.
+
+It recognises the tunnel by process name. The defaults cover OpenVPN and WireGuard (`openvpn.exe`, `openvpnconnect.exe`, `openvpnserv.exe`, `openvpnserv2.exe`, `wireguard.exe`, `wg.exe`). To change the list, edit `vpnProcesses=` in `%LOCALAPPDATA%\NetTally\settings.ini` (comma-separated) and restart; an empty value turns the folding off.
+
+**Limitation — be aware:** this works only when your VPN carries the tunnel in its *own* process. Some setups (OpenVPN's DCO kernel mode) carry it inside Windows itself, so the tunnel traffic shows up under **`System`**, mixed with unrelated system traffic — NetTally can't split that out without wrongly dropping all of `System`, so it leaves it, and that traffic is double-counted. To check where yours lands: connect the VPN, open **Live**, download something, and see which row grows. If it's a dedicated VPN process not in the list, add it; if it's `System`, there's nothing safe to exclude.
+
 ## What is counted
 
 | Traffic | Counted |
@@ -81,11 +91,12 @@ Set a monthly limit so a metered connection does not catch you out. Right-click 
 | Internet, where one side of the connection has a public address | Yes |
 | Localhost (`127.x`, `::1`), such as local databases and dev servers | Never |
 | LAN, where both sides are private, link-local or multicast | Only if **Count LAN traffic** is ticked (off by default) |
+| The VPN tunnel carrier (when its process is recognised) | Shown as its own **VPN tunnel** row, kept out of totals (see above) |
 
 Things to know:
 
 - NetTally counts **payload bytes**. It doesn't count packet headers, so the totals are a few percent below what your ISP or router reports.
-- Traffic sent through a VPN to private company addresses (`10.x`, `172.16–31.x`, `192.168.x`) counts as LAN.
+- App traffic sent through a VPN to private company addresses (`10.x`, `172.16–31.x`, `192.168.x`) counts as LAN.
 - Windows services run inside `svchost.exe`. NetTally names each one by the services it hosts, for example `svchost: Delivery Optimization` or `svchost: Windows Update`. A few small services share one process and show as `svchost: A, B +2`. A plain `svchost.exe` row hosts no running service; the real one always hosts services, so that row is worth checking.
 - History recorded before this change stays under a single `svchost.exe` row.
 - Changing **Count LAN traffic** affects new traffic only. It doesn't recalculate existing history.
@@ -113,6 +124,7 @@ src/
   StartupTask.cs         Task Scheduler registration
   AppIcon.cs             draws the tray icon at runtime
   Theme.cs               dark colour palette + dark title bar
+  SpeedGraph.cs          live download/upload speed meter (Live view)
   CapDialog.cs           modal for entering the monthly data cap
 run.ps1                  loads NetTally.dll into memory and runs it (see "How it runs" above)
 build.ps1 / install.* / uninstall.*

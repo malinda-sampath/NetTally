@@ -44,6 +44,7 @@ namespace NetTally
             _store = new UsageStore(_dataDirectory);
             _settings = new Settings(_dataDirectory);
             _tracker.CountLan = _settings.CountLan;
+            _tracker.SetVpnNames(_settings.VpnProcesses);
 
             _monitor = new EtwNetworkMonitor(_tracker.OnTransfer);
             _monitor.Start();
@@ -193,7 +194,7 @@ namespace NetTally
             long capBytes = (long)(capGb * 1024.0 * 1024.0 * 1024.0);
             if (capBytes <= 0) return;
 
-            long used = _store.MonthTotal(month).Total;
+            long used = _store.MonthTotal(month, Settings.VpnTunnelLabel).Total;
             int level = used >= capBytes ? 2 : (used >= (long)(capBytes * 0.8) ? 1 : 0);
             if (level <= _settings.AlertedLevel) return;
 
@@ -226,8 +227,12 @@ namespace NetTally
 
         private void UpdateTooltip()
         {
+            // Exclude the VPN tunnel carrier from the day total; it is the same bytes already
+            // counted under the real apps (see Settings.VpnTunnelLabel).
             Usage today = new Usage();
-            foreach (Usage u in _store.ByAppForDay(DateTime.Now).Values) today.Add(u);
+            foreach (System.Collections.Generic.KeyValuePair<string, Usage> app in _store.ByAppForDay(DateTime.Now))
+                if (!string.Equals(app.Key, Settings.VpnTunnelLabel, StringComparison.OrdinalIgnoreCase))
+                    today.Add(app.Value);
 
             string text = "↓ " + Format.Rate(_live.TotalDown) + "  ↑ " + Format.Rate(_live.TotalUp)
                 + "\nToday " + Format.Bytes(today.Total);

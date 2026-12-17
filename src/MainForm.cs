@@ -23,6 +23,7 @@ namespace NetTally
         private readonly ComboBox _monthBox;
         private readonly Label _summary;
         private readonly Panel _capStrip;
+        private readonly SpeedGraph _speedGraph;
         private readonly BufferedListView _list;
         private readonly CheckBox _countLan;
         private readonly RowSorter _sorter = new RowSorter();
@@ -88,6 +89,11 @@ namespace NetTally
             _capStrip.Paint += OnPaintCapStrip;
             _capStrip.Click += delegate { EditCap(); };
 
+            _speedGraph = new SpeedGraph(_scale);
+            _speedGraph.Dock = DockStyle.Top;
+            _speedGraph.Height = S(112);
+            _speedGraph.Visible = false; // shown only in the Live view
+
             FlowLayoutPanel toolbar = new FlowLayoutPanel();
             toolbar.Dock = DockStyle.Top;
             toolbar.Height = S(40);
@@ -145,8 +151,9 @@ namespace NetTally
             footer.Controls.Add(note);
 
             // Dock order: the first control added is laid out last, so the list fills what is left.
-            // Top controls stack in reverse add-order, giving top-to-bottom: toolbar, summary, cap strip.
+            // Top controls stack in reverse add-order: top-to-bottom toolbar, summary, cap strip, speed graph.
             Controls.Add(_list);
+            Controls.Add(_speedGraph);
             Controls.Add(_capStrip);
             Controls.Add(_summary);
             Controls.Add(toolbar);
@@ -239,6 +246,9 @@ namespace NetTally
 
         private void ApplyView()
         {
+            bool live = _view == ViewKind.Live;
+            _speedGraph.Visible = live;
+            if (live) _speedGraph.Clear(); // start the meter fresh each time Live is opened
             _monthBox.Visible = _view == ViewKind.Month || _view == ViewKind.Days;
             _list.Columns[0].Text = _view == ViewKind.Days ? "Day" : "App";
             _list.Columns[1].Text = _view == ViewKind.Live ? "Download/s" : "Download";
@@ -272,7 +282,16 @@ namespace NetTally
             {
                 case ViewKind.Live:
                     rows = _live.Snapshot();
-                    _summary.Text = "Now   ↓ " + Format.Rate(_live.TotalDown) + "    ↑ " + Format.Rate(_live.TotalUp);
+                    Usage liveApps = new Usage();
+                    Usage liveTunnel = null;
+                    foreach (KeyValuePair<string, Usage> r in rows)
+                    {
+                        if (IsTunnel(r.Key)) { liveTunnel = r.Value; continue; }
+                        liveApps.Add(r.Value);
+                    }
+                    _summary.Text = "Now   ↓ " + Format.Rate(liveApps.Down) + "    ↑ " + Format.Rate(liveApps.Up)
+                        + (liveTunnel != null ? "    •  VPN tunnel " + Format.Rate(liveTunnel.Total) : "");
+                    _speedGraph.AddSample(liveApps.Down, liveApps.Up);
                     UpdateRows(rows, true);
                     return;
                 case ViewKind.Today:
@@ -291,12 +310,26 @@ namespace NetTally
             UpdateRows(rows, false);
         }
 
+        private static bool IsTunnel(string key)
+        {
+            return string.Equals(key, Settings.VpnTunnelLabel, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Apps total excludes the VPN tunnel carrier (the same bytes, already counted under the
+        // real apps); the tunnel is shown separately so nothing is hidden or double counted.
         private static string SummaryText(string title, Dictionary<string, Usage> rows)
         {
             Usage sum = new Usage();
-            foreach (Usage u in rows.Values) sum.Add(u);
-            return title + "   ↓ " + Format.Bytes(sum.Down) + "    ↑ " + Format.Bytes(sum.Up)
+            Usage tunnel = null;
+            foreach (KeyValuePair<string, Usage> row in rows)
+            {
+                if (IsTunnel(row.Key)) { tunnel = row.Value; continue; }
+                sum.Add(row.Value);
+            }
+            string text = title + "   ↓ " + Format.Bytes(sum.Down) + "    ↑ " + Format.Bytes(sum.Up)
                 + "    Total " + Format.Bytes(sum.Total);
+            if (tunnel != null) text += "    •  VPN tunnel " + Format.Bytes(tunnel.Total);
+            return text;
         }
 
         // Updates rows in place so the scroll position and selection survive each refresh.
@@ -416,7 +449,7 @@ namespace NetTally
             if (capGb <= 0) return;
 
             long capBytes = (long)(capGb * 1024.0 * 1024.0 * 1024.0);
-            long used = _store.MonthTotal(UsageStore.MonthKey(DateTime.Now)).Total;
+            long used = _store.MonthTotal(UsageStore.MonthKey(DateTime.Now), Settings.VpnTunnelLabel).Total;
             double frac = capBytes > 0 ? (double)used / capBytes : 0;
 
             Graphics g = e.Graphics;

@@ -106,9 +106,18 @@ namespace NetTally
         /// <summary>Total up and down bytes for a month ("yyyy-MM"), summed over every app and day.</summary>
         public Usage MonthTotal(string monthKey)
         {
+            return MonthTotal(monthKey, null);
+        }
+
+        /// <summary>As MonthTotal, but skips one app name (used to keep the VPN tunnel carrier out
+        /// of totals, since it is the same bytes already counted under the real apps).</summary>
+        public Usage MonthTotal(string monthKey, string excludeApp)
+        {
             Usage sum = new Usage();
             foreach (Dictionary<string, Usage> day in GetMonth(monthKey).Days.Values)
-                foreach (Usage u in day.Values) sum.Add(u);
+                foreach (KeyValuePair<string, Usage> app in day)
+                    if (excludeApp == null || !string.Equals(app.Key, excludeApp, StringComparison.OrdinalIgnoreCase))
+                        sum.Add(app.Value);
             return sum;
         }
 
@@ -232,37 +241,56 @@ namespace NetTally
     /// <summary>Small key=value settings file next to the data.</summary>
     internal sealed class Settings
     {
+        // Label for the merged VPN carrier row, and the processes folded into it by default.
+        // The carrier (encrypted tunnel to the VPN server) is the same bytes already counted under
+        // the real apps, so it is kept out of the headline total to avoid double counting.
+        public const string VpnTunnelLabel = "VPN tunnel";
+        private static readonly string[] DefaultVpnProcesses =
+            { "openvpn.exe", "openvpnconnect.exe", "openvpnserv.exe", "openvpnserv2.exe", "wireguard.exe", "wg.exe" };
+
         private readonly string _path;
 
         public bool CountLan;
         public double CapGb;        // monthly data cap in GB; 0 = no cap
         public string AlertMonth;   // "yyyy-MM" that AlertedLevel applies to
         public int AlertedLevel;    // highest cap alert already shown this month: 0 none, 1 = 80%, 2 = 100%
+        public readonly HashSet<string> VpnProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public Settings(string directory)
         {
             _path = Path.Combine(directory, "settings.ini");
-            if (!File.Exists(_path)) return;
-            foreach (string line in File.ReadAllLines(_path))
+            bool sawVpn = false;
+            if (File.Exists(_path))
             {
-                string[] kv = line.Split(new[] { '=' }, 2);
-                if (kv.Length != 2) continue;
-                string key = kv[0].Trim();
-                string value = kv[1].Trim();
-                switch (key)
+                foreach (string line in File.ReadAllLines(_path))
                 {
-                    case "countLan": CountLan = value == "true"; break;
-                    case "capGb":
-                        double gb;
-                        if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out gb) && gb >= 0) CapGb = gb;
-                        break;
-                    case "alertMonth": AlertMonth = value; break;
-                    case "alertedLevel":
-                        int level;
-                        if (int.TryParse(value, out level)) AlertedLevel = level;
-                        break;
+                    string[] kv = line.Split(new[] { '=' }, 2);
+                    if (kv.Length != 2) continue;
+                    string key = kv[0].Trim();
+                    string value = kv[1].Trim();
+                    switch (key)
+                    {
+                        case "countLan": CountLan = value == "true"; break;
+                        case "capGb":
+                            double gb;
+                            if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out gb) && gb >= 0) CapGb = gb;
+                            break;
+                        case "alertMonth": AlertMonth = value; break;
+                        case "alertedLevel":
+                            int level;
+                            if (int.TryParse(value, out level)) AlertedLevel = level;
+                            break;
+                        case "vpnProcesses":
+                            sawVpn = true;
+                            foreach (string name in value.Split(','))
+                                if (name.Trim().Length > 0) VpnProcesses.Add(name.Trim());
+                            break;
+                    }
                 }
             }
+            // First run, or a file written before this key existed: seed the defaults.
+            // An explicit empty "vpnProcesses=" is honoured (no VPN folding).
+            if (!sawVpn) foreach (string name in DefaultVpnProcesses) VpnProcesses.Add(name);
         }
 
         /// <summary>Sets the cap and re-arms the alerts so the new value is re-evaluated.</summary>
@@ -281,6 +309,7 @@ namespace NetTally
             sb.Append("capGb=").Append(CapGb.ToString("0.###", CultureInfo.InvariantCulture)).Append('\n');
             sb.Append("alertMonth=").Append(AlertMonth ?? "").Append('\n');
             sb.Append("alertedLevel=").Append(AlertedLevel.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append("vpnProcesses=").Append(string.Join(",", new List<string>(VpnProcesses).ToArray())).Append('\n');
             File.WriteAllText(_path, sb.ToString());
         }
     }

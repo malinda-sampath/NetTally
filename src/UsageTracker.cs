@@ -12,11 +12,19 @@ namespace NetTally
         private readonly object _sync = new object();
         private Dictionary<string, Usage> _pending = NewMap();
         private volatile bool _countLan;
+        // Read on the ETW thread, replaced (never mutated) on the UI thread; volatile for visibility.
+        private volatile HashSet<string> _vpnNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public bool CountLan
         {
             get { return _countLan; }
             set { _countLan = value; }
+        }
+
+        /// <summary>Process names whose traffic is the VPN carrier, folded into one "VPN tunnel" row.</summary>
+        public void SetVpnNames(IEnumerable<string> names)
+        {
+            _vpnNames = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
         }
 
         // Called on the ETW thread for every send/receive event.
@@ -26,6 +34,7 @@ namespace NetTally
             if (scope == AddressScope.Lan && !_countLan) return;
 
             string app = ProcessNames.Get(pid);
+            if (_vpnNames.Contains(app)) app = Settings.VpnTunnelLabel;
             lock (_sync)
             {
                 Usage usage;
